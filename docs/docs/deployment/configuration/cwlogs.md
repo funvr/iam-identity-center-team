@@ -121,3 +121,17 @@ scoped to the session's `startTime` / `endTime`. The result columns (`eventID`, 
 CloudWatch Logs Insights charges per GB of data scanned. Scoping each query tightly to a single session's time window and a single log group keeps a typical session lookup well under a cent — total cost scales with elevated-access session volume, not with organization trail volume. See [CloudWatch pricing](https://aws.amazon.com/cloudwatch/pricing/) for current rates.
 
 If you use Option A with a subscription filter to replicate events into TEAM's account, you also pay for the additional CloudWatch Logs *ingestion* on the destination log group — usually a much larger line item than the per-query scan cost. Option B avoids this by querying the source log group in-place.
+
+## Audit timing
+
+CloudWatch timestamps can lag CloudTrail event times. TEAM scans 15 minutes
+past the requested audit end and filters on CloudTrail eventTime, including the
+start and excluding the end. The extra scan time does not extend access or the
+event-time window. Completed sessions retain TEAM's existing one-hour allowance
+for credentials issued before revocation.
+
+Opening a completed session before the allowance and delivery buffer have
+elapsed shows provisional results. The open view refreshes at the deadline.
+If closed, it replaces the provisional cache on the next visit after that
+deadline. Active sessions use manual refresh. Events delivered more than
+15 minutes late can still be missed.

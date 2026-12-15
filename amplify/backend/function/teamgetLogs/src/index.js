@@ -9,6 +9,7 @@
 	ENV
 	REGION
 Amplify Params - DO NOT EDIT */
+import { auditQuery } from "./auditWindow.js";
 import crypto from '@aws-crypto/sha256-js';
 import { defaultProvider } from '@aws-sdk/credential-provider-node';
 import { SignatureV4 } from '@aws-sdk/signature-v4';
@@ -68,8 +69,9 @@ const query = /* GraphQL */ `
  * @type {import('@types/aws-lambda').APIGatewayProxyHandler}
  */
 
-const updateItem = async (id, queryId) => {
+const updateItem = async (id, queryId, condition) => {
   const variables = {
+    condition,
     input: {
       id: id,
       queryId: queryId
@@ -160,14 +162,6 @@ const start_query = async (event) => {
   }
 };
 
-// cwlogs:// URIs are validated by the CloudTrailAuditLogs AllowedPattern, but the
-// values interpolated into the query below (accountId, username, role) come from
-// a user-supplied request record, so they are wrapped as literal strings using
-// CloudWatch Logs Insights' `like "..."` substring-match syntax.
-const escapeCwlogsStringLiteral = (value) => `"${String(value).replace(/["\\]/g, "\\$&")}"`;
-
-const parseCwlogsTarget = (target) => target.slice("cwlogs://".length);
-
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // When CWLOGS_ASSUME_ROLE_ARN is set, run the query using temporary credentials
@@ -196,44 +190,14 @@ const getCwlogsClient = async () => {
 };
 
 const start_query_cwlogs = async (event, cwlogsClient) => {
-  const startTime = event["startTime"]["S"];
-  const endTime = event["endTime"]["S"];
-  const username = event["username"]["S"].replace('idc_', '');
-  const accountId = event["accountId"]["S"];
-  const role = event["role"]["S"];
-
-  if (!/^\d{12}$/.test(accountId)) {
-    console.log("Error", new Error(`Invalid accountId for CloudWatch Logs query: ${accountId}`));
-    return;
-  }
-
-  const logGroupName = parseCwlogsTarget(EventDataStore);
-  const startEpoch = Math.floor(new Date(startTime).getTime() / 1000);
-  const endEpoch = Math.floor(new Date(endTime).getTime() / 1000);
-
-  try {
-    const input = {
-      logGroupName,
-      startTime: startEpoch,
-      endTime: endEpoch,
-      queryString: `fields eventID, eventName, eventSource, eventTime | filter recipientAccountId = ${escapeCwlogsStringLiteral(accountId)} | filter tolower(userIdentity.principalId) like ${escapeCwlogsStringLiteral(":" + username.toLowerCase())} | filter userIdentity.sessionContext.sessionIssuer.arn like ${escapeCwlogsStringLiteral(role)} | sort @timestamp desc | limit 10000`,
-    };
-    const command = new CWLogsStartQueryCommand(input);
-    const response = await cwlogsClient.send(command);
-    return response.queryId;
-  } catch (err) {
-    console.log("Error", err);
-  }
+  const input = auditQuery(EventDataStore, event);
+  const response = await cwlogsClient.send(new CWLogsStartQueryCommand(input));
+  return response.queryId;
 };
 
 const get_query_status_cwlogs = async (queryId, cwlogsClient) => {
-  try {
-    const command = new CWLogsGetQueryResultsCommand({ queryId });
-    const response = await cwlogsClient.send(command);
-    return response.status;
-  } catch (err) {
-    console.log("Error", err);
-  }
+  const response = await cwlogsClient.send(new CWLogsGetQueryResultsCommand({ queryId }));
+  return response.status;
 };
 
 const poll_query_cwlogs = async (queryId, cwlogsClient) => {
@@ -246,25 +210,28 @@ const poll_query_cwlogs = async (queryId, cwlogsClient) => {
   return status;
 };
 
+async function lookupCloudWatch(data, client) {
+  const queryId = await start_query_cwlogs(data, client);
+  const status = await poll_query_cwlogs(queryId, client);
+  if (status !== "Complete") throw new Error(`CloudWatch audit query ended with ${status}`);
+  console.log("CloudWatch Logs Insights query succeeded - queryId:", queryId);
+  // A refresh can replace the cache entry while this lookup is running.
+  const condition = { endTime: { eq: data.endTime.S } };
+  if (data.expireAt?.N) condition.expireAt = { eq: Number(data.expireAt.N) };
+  return updateItem(data.id.S, queryId, condition);
+}
+
 export const handler = async (event) => {
-  let data = event["Records"].pop()
-  data = data["dynamodb"]["NewImage"]
-  const id = data["id"]["S"]
-  console.log("Event", data);
-
   if (IS_CWLOGS) {
-    const cwlogsClient = await getCwlogsClient();
-    const queryId = await start_query_cwlogs(data, cwlogsClient);
-    const status = await poll_query_cwlogs(queryId, cwlogsClient);
-    if (status === "Complete") {
-      console.log("CloudWatch Logs Insights query succeeded - queryId:", queryId);
-      const response = await updateItem(id, queryId);
-      return response;
+    const client = await getCwlogsClient();
+    const results = [];
+    for (const record of event.Records) {
+      results.push(await lookupCloudWatch(record.dynamodb.NewImage, client));
     }
-    console.log("CloudWatch Logs Insights query did not succeed - status:", status);
-    return;
+    return results.length === 1 ? results[0] : results;
   }
-
+  const data = event.Records.pop().dynamodb.NewImage;
+  const id = data.id.S;
   const queryId = await start_query(data);
   let status = await get_query_status(queryId);
   while (status) {

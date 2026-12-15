@@ -46,6 +46,7 @@ async function update_react_parameters() {
   const reactParametersJsonPath = path.resolve(`./src/parameters.json`);
   const reactParametersJson = require(reactParametersJsonPath);
   reactParametersJson.Login = SSO_LOGIN;
+  reactParametersJson.cloudWatchAudit = Boolean(CLOUDTRAIL_AUDIT_LOGS?.startsWith("cwlogs://"));
 
   console.log("Team Account param:");
   console.log(TEAM_ACCOUNT);

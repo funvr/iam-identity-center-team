@@ -15,11 +15,9 @@ import {
 } from "@awsui/components-react";
 import { useCollection } from "@awsui/collection-hooks";
 import { getSessionLogs, fetchLogs, getSession, deleteSessionLogs } from "../Shared/RequestService";
-import { API, graphqlOperation } from "aws-amplify";
-import {
-  onUpdateSessions,
-} from "../../graphql/subscriptions";
 import "../../index.css";
+import params from "../../parameters.json";
+import { auditWindow, canReuseAudit } from "./auditCache.mjs";
 import { CSVLink } from "react-csv";
 
 const COLUMN_DEFINITIONS = [
@@ -142,17 +140,76 @@ function Logs(props) {
   const [tableLoading, setTableLoading] = useState(true);
   const [refreshLoading, setRefreshLoading] = useState(false);
 
+  const [error, setError] = useState(false);
+  const [provisional, setProvisional] = useState(false);
+  const [revision, setRevision] = useState(0);
+
   useEffect(() => {
-    views();
-    updateEvent()
-    setRefreshLoading(false);
+    let cancelled = false;
+    let timer;
+    let poll;
+    const item = props.item;
+    const active = item.status === "in progress";
+    const cloudWatch = params.cloudWatchAudit;
+    setAllItems([]);
+    setTableLoading(true);
+    setError(false);
+
+    async function load() {
+      const now = Date.now();
+      const audit = active ? null : auditWindow(item.endTime);
+      const pending = cloudWatch && !active && now < audit.refreshAt;
+      setProvisional(Boolean(pending));
+      if (pending) {
+        timer = setTimeout(() => setRevision(n => n + 1), audit.refreshAt - now + 1000);
+      }
+      let row = await getSession(item.id);
+      if (cancelled) return;
+      if (row === undefined) throw new Error("Could not read audit cache");
+      const reuse = !active && row && (!cloudWatch || canReuseAudit(row, audit, now));
+      if (!reuse) {
+        if (row) await deleteSessionLogs({ id: item.id });
+        if (cancelled) return;
+        const expiry = Math.floor(now / 1000) + (active ? 0 : 432000);
+        const created = await AddSessionLogs(expiry, active ? new Date(now).toISOString() : audit.endTime, item.username);
+        row = created ? null : await getSession(item.id);
+        if (!created && !row) throw new Error("Could not start audit lookup");
+      }
+      // Another viewer may have started the same lookup concurrently.
+      const deadline = Date.now() + 5 * 60 * 1000;
+      while (!row?.queryId) {
+        if (cancelled) return;
+        if (Date.now() >= deadline) throw new Error("Audit lookup timed out");
+        await new Promise(resolve => { poll = setTimeout(resolve, 3000); });
+        if (cancelled) return;
+        row = await getSession(item.id);
+        if (cloudWatch && !active && !canReuseAudit(row, audit, Date.now())) row = null;
+      }
+      if (cancelled) return;
+      const logs = await fetchLogs({ queryId: row.queryId });
+      if (!Array.isArray(logs)) throw new Error("Could not fetch audit results");
+      if (!cancelled) setAllItems(await addMeta(logs));
+    }
+
+    load().catch(() => {
+      if (!cancelled) setError(true);
+    }).finally(() => {
+      if (!cancelled) {
+        setTableLoading(false);
+        setRefreshLoading(false);
+      }
+    });
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+      clearTimeout(poll);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [props.item.id, props.item.status, props.item.endTime, revision]);
 
   function handleRefresh() {
     setRefreshLoading(true);
-    setTableLoading(true);
-    views();
+    setRevision(n => n + 1);
   }
 
   async function addMeta(items) {
@@ -176,67 +233,7 @@ function Logs(props) {
       approver_ids: props.item.approver_ids,
       expireAt: expiry
     };
-    getSessionLogs(data)
-  }
-
-  function getQueryId(){
-    const username = props.item.username
-    if (props.item.status === "in progress") {
-        const expiry = Math.floor(Date.now() / 1000);
-        const endTime = new Date().toISOString();
-        const args = {
-          id: props.item.id,
-        };
-        deleteSessionLogs(args).then(() => {
-          AddSessionLogs(expiry,endTime,username)
-        })
-    } else {
-      getSession(props.item.id).then((data) => {
-        if (data !== null) {
-          getLogs(data.queryId);
-        } else {
-          const expiry = Math.floor(Date.now() / 1000) + 432000 
-          // Add an extra hour to end time to compensate PS session duration
-          const endTime = new Date(Date.parse(props.item.endTime) + 60 * 60 * 1000).toISOString()
-          AddSessionLogs(expiry,endTime,username)
-        }
-      })
-    }
-  }
-  
-  function getLogs(queryId) {
-    let args = {
-      queryId: queryId,
-    };
-    fetchLogs(args).then((items) => {
-      if (items) {
-        addMeta(items).then((items) => {
-          setAllItems(items);
-        });
-      }
-      setTableLoading(false);
-      setRefreshLoading(false)
-    });
-  }
-
-
-  function views() {
-    getQueryId()
-  }
-
-  function updateEvent() {
-    API.graphql(
-      graphqlOperation(onUpdateSessions, {
-        filter: {
-          id: { eq: props.item.id },
-        },
-      })
-    ).subscribe({
-      next: ({ value }) => {
-        getLogs(value.data.onUpdateSessions.queryId);
-      },
-      error: (error) => console.warn(error),
-    });
+    return getSessionLogs(data)
   }
 
   function handleDownload() {
@@ -257,10 +254,12 @@ function Logs(props) {
                 ? `(${selectedItems.length}/${allItems.length})`
                 : `(${allItems.length})`
             }
-            description="Session activity logs are delivered in near real time"
+            description={error ? "Could not load session logs. Retry the lookup." : provisional
+              ? "Results are provisional. This view will refresh 15 minutes after the audit window closes."
+              : "Session activity logs are delivered in near real time"}
             actions={
               <SpaceBetween size="s" direction="horizontal">
-              {props.item.status === "in progress" &&
+              {(props.item.status === "in progress" || error) &&
                 <Button
                   iconName="refresh"
                   onClick={handleRefresh}
