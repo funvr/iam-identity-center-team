@@ -15,6 +15,18 @@ const { Header, Content } = Layout;
 
 Amplify.configure(awsconfig);
 
+const approvalPath = "/approvals/approve";
+const returnKey = "team.pendingApprovalLogin";
+
+function signIn() {
+  if (window.location.pathname === approvalPath) {
+    window.sessionStorage.setItem(returnKey, "1");
+  } else {
+    window.sessionStorage.removeItem(returnKey);
+  }
+  return Auth.federatedSignIn();
+}
+
 function Home(props) {
   return (
     <Layout className="site-layout">
@@ -24,7 +36,7 @@ function Home(props) {
           <Button
             className="homebutton"
             variant="primary"
-            onClick={() => Auth.federatedSignIn()}
+            onClick={signIn}
           >
             Federated Sign In
           </Button>
@@ -71,6 +83,15 @@ function App() {
 
   function setData() {
     getUser().then((userData) => {
+      if (!userData) return;
+      // Cognito returns to the registered root URL. Only restore the fixed
+      // approvals route, never a URL supplied in a query string.
+      if (window.sessionStorage.getItem(returnKey) === "1") {
+        window.sessionStorage.removeItem(returnKey);
+        if (window.location.pathname === "/") {
+          window.history.replaceState(null, "", approvalPath);
+        }
+      }
       setUser(userData);
       const payload = userData.signInUserSession.idToken.payload;
       setcognitoGroups(payload["cognito:groups"]);

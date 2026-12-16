@@ -2,6 +2,10 @@
   "AWSTemplateFormatVersion": "2010-09-09",
   "Description": "{\"createdOn\":\"Linux\",\"createdBy\":\"Amplify\",\"createdWith\":\"9.2.1\",\"stackType\":\"function-Lambda\",\"metadata\":{}}",
   "Parameters": {
+    "TeamAppUrl": {
+      "Type": "String",
+      "AllowedPattern": "https://[a-zA-Z0-9.-]+/"
+    },
     "deploymentBucketName": {
       "Type": "String"
     },
@@ -70,6 +74,9 @@
         },
         "Environment": {
           "Variables": {
+            "TEAM_APP_URL": {
+              "Ref": "TeamAppUrl"
+            },
             "ENV": {
               "Ref": "env"
             },

@@ -78,7 +78,7 @@ def send_sns_notification(notification_topic_arn, message, subject):
 
 
 def send_slack_notifications(
-    audit_message, login_url, request_start_time, role, account, duration_hours,
+    audit_message, pending, request_start_time, role, account, duration_hours,
     justification, ticket,
 ):
     # Delivery is channel-only. Never resolve an email or fall back to a DM.
@@ -99,6 +99,11 @@ def send_slack_notifications(
             ("Duration", f"{duration_hours} hours"), ("Ticket", ticket),
             ("Justification", justification),
         ]
+        # Slack URL buttons require an interaction endpoint even for navigation.
+        # A plain link needs only chat:write and goes directly to the deployed app.
+        app_url = os.environ["TEAM_APP_URL"].rstrip("/")
+        link = (f"<{app_url}/approvals/approve|Review request in TEAM>"
+                if pending else f"<{app_url}/|Open TEAM>")
         WebClient(token=token).chat_postMessage(
             channel=channel,
             text="TEAM access request update",
@@ -108,12 +113,6 @@ def send_slack_notifications(
                 {
                     "type": "section",
                     "text": {"type": "plain_text", "text": audit_message[:3000]},
-                    "accessory": {
-                        "type": "button",
-                        "text": {"type": "plain_text", "text": "Open TEAM"},
-                        "url": login_url,
-                        "action_id": "open-team",
-                    },
                 },
                 {
                     "type": "section",
@@ -122,6 +121,7 @@ def send_slack_notifications(
                         for label, value in fields
                     ],
                 },
+                {"type": "section", "text": {"type": "mrkdwn", "text": link}},
             ],
         )
     except Exception as error:
@@ -281,7 +281,7 @@ def lambda_handler(event: dict, context):
     if slack_notifications_enabled:
         send_slack_notifications(
             audit_message=slack_audit_message,
-            login_url=login_url,
+            pending=request_status == "pending",
             role=role,
             account=account,
             request_start_time=request_start_time,

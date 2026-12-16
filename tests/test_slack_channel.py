@@ -25,7 +25,7 @@ class ChannelNotifications(unittest.TestCase):
             sso_login_url="https://example.org/start", justification="<!channel>",
         )
 
-    @patch.dict(os.environ, SETTINGS_TABLE_NAME="test")
+    @patch.dict(os.environ, SETTINGS_TABLE_NAME="test", TEAM_APP_URL="https://team.example.org/")
     def test_channel_only(self):
         client = self.slack.WebClient.return_value
         for status in ("pending", "approved", "rejected", "cancelled", "expired"):
@@ -35,10 +35,16 @@ class ChannelNotifications(unittest.TestCase):
             client.users_lookupByEmail.assert_not_called()
             args = client.chat_postMessage.call_args.kwargs
             self.assertEqual(args["channel"], "G12345678")
-            self.assertEqual(args["blocks"][0]["accessory"]["url"], self.event["sso_login_url"])
+            self.assertNotIn("accessory", args["blocks"][0])
+            self.assertNotIn(self.event["sso_login_url"], str(args))
+            link = args["blocks"][-1]["text"]
+            self.assertEqual(link["type"], "mrkdwn")
+            expected = ("<https://team.example.org/approvals/approve|Review request in TEAM>"
+                        if status == "pending" else "<https://team.example.org/|Open TEAM>")
+            self.assertEqual(link["text"], expected)
             self.assertTrue(all(f["type"] == "plain_text" for f in args["blocks"][1]["fields"]))
 
-    @patch.dict(os.environ, SETTINGS_TABLE_NAME="test")
+    @patch.dict(os.environ, SETTINGS_TABLE_NAME="test", TEAM_APP_URL="https://team.example.org/")
     def test_no_direct_message_fallback(self):
         for channel in ("", "D12345678", "U12345678", "#general"):
             self.settings["slackAuditNotificationsChannel"] = channel

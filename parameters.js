@@ -8,6 +8,8 @@ const path = require("path");
 
 const { AWS_APP_ID, AWS_BRANCH, SSO_LOGIN, TEAM_ADMIN_GROUP, TEAM_AUDITOR_GROUP, TAGS, CLOUDTRAIL_AUDIT_LOGS, TEAM_ACCOUNT, AMPLIFY_CUSTOM_DOMAIN, CWLOGS_ASSUME_ROLE_ARN } = process.env;
 
+const amplifyDomain = AMPLIFY_CUSTOM_DOMAIN ? `https://${AMPLIFY_CUSTOM_DOMAIN}/` :`https://${AWS_BRANCH}.${AWS_APP_ID}.amplifyapp.com/`;
+
 async function update_auth_parameters() {
   console.log(`updating amplify config for branch "${AWS_BRANCH}"...`);
   // update callback/logout redirect urls for build url
@@ -25,7 +27,6 @@ async function update_auth_parameters() {
   oAuthMetadata.CallbackURLs.pop();
   oAuthMetadata.LogoutURLs.pop();
 
-  const amplifyDomain = AMPLIFY_CUSTOM_DOMAIN ? `https://${AMPLIFY_CUSTOM_DOMAIN}/` :`https://${AWS_BRANCH}.${AWS_APP_ID}.amplifyapp.com/`
 
   console.log("domain",amplifyDomain)
   oAuthMetadata.CallbackURLs.push(amplifyDomain);
@@ -92,6 +93,10 @@ async function update_router_parameters() {
   const routerParametersJson = require(routerParametersJsonPath);
 
   routerParametersJson.SSOLoginUrl = SSO_LOGIN;
+  fs.writeFileSync(
+    path.resolve("./amplify/backend/function/teamNotifications/parameters.json"),
+    JSON.stringify({ TeamAppUrl: amplifyDomain }, null, 2)
+  );
 
   fs.writeFileSync(
     routerParametersJsonPath,
