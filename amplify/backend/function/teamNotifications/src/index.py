@@ -7,7 +7,8 @@ import os
 import json
 import boto3
 from datetime import datetime, timezone
-from dateutil import parser, tz
+from dateutil import parser
+import re
 
 session = boto3.Session()
 
@@ -77,163 +78,55 @@ def send_sns_notification(notification_topic_arn, message, subject):
 
 
 def send_slack_notifications(
-    recipients,
-    message,
-    audit_message,
-    login_url,
-    request_start_time,
-    role,
-    account,
-    duration_hours,
-    justification,
-    ticket,
+    audit_message, login_url, request_start_time, role, account, duration_hours,
+    justification, ticket,
 ):
-    try:
-        dynamodb = session.resource("dynamodb")
-        settings_table_name = os.getenv("SETTINGS_TABLE_NAME")
-        settings_table = dynamodb.Table(settings_table_name)
-        settings = settings_table.get_item(Key={"id": "settings"})
-        item_settings = settings.get("Item", {})
-        slack_token = item_settings.get("slackToken", "")
-        slack_audit_notifications_channel = item_settings.get(
-            "slackAuditNotificationsChannel", ""
-        )
-        if slack_token:
-            slack_client = WebClient(token=slack_token)
-    except Exception as error:
-        print(
-            f"Error retrieving Slack OAuth token, cannot send Slack notifications: {error}"
-        )
+    # Delivery is channel-only. Never resolve an email or fall back to a DM.
+    if not audit_message:
         return
-
-    parsed_date = parser.parse(request_start_time)
-
-    for recipient in recipients:
-        try:
-            recipient_slack_user = slack_client.users_lookupByEmail(email=recipient)
-            recipient_slack_id = recipient_slack_user["user"]["id"]
-            recipient_timezone = tz.gettz(name=recipient_slack_user["user"]["tz"])
-        except Exception as error:
-            print(f"Error getting Slack user info for {recipient}: {error}")
-            continue
-
-        # Format date, localized to recipient's timezone
-        localized_date = parsed_date.astimezone(recipient_timezone)
-        formatted_date = localized_date.strftime("%B %d, %Y at %I:%M %p %Z")
-
-        # Build message using Slack blocks
-        message_blocks = [
-            {
-                "type": "section",
-                "text": {
-                    "type": "mrkdwn",
-                    "text": f"*{message}*",
-                },
-                "accessory": {
-                    "type": "button",
-                    "text": {
-                        "type": "plain_text",
-                        "text": "Open TEAM",
-                    },
-                    "url": login_url,
-                    "action_id": "button-action",
-                },
-            },
-            {
-                "type": "section",
-                "fields": [
-                    {
-                        "type": "mrkdwn",
-                        "text": f"*Account:*\n{account}",
-                    },
-                    {
-                        "type": "mrkdwn",
-                        "text": f"*Start time:*\n{formatted_date}",
-                    },
-                    {"type": "mrkdwn", "text": f"*Role:*\n{role}"},
-                    {
-                        "type": "mrkdwn",
-                        "text": f"*Duration:*\n{duration_hours} hours",
-                    },
-                    {
-                        "type": "mrkdwn",
-                        "text": f"*Justification:*\n{justification}",
-                    },
-                    {
-                        "type": "mrkdwn",
-                        "text": f"*Ticket Number:*\n{ticket}",
-                    },
-                ],
-            },
+    try:
+        table = session.resource("dynamodb").Table(os.environ["SETTINGS_TABLE_NAME"])
+        settings = table.get_item(Key={"id": "settings"}).get("Item", {})
+        channel = settings.get("slackAuditNotificationsChannel", "").strip()
+        token = settings.get("slackToken")
+        if not token or not re.fullmatch(r"[CG][A-Z0-9]{8,}", channel):
+            print("Slack channel or bot token missing or invalid")
+            return
+        start = parser.isoparse(request_start_time).astimezone(timezone.utc)
+        fields = [
+            ("Account", account), ("Role", role),
+            ("Start time", start.strftime("%Y-%m-%d %H:%M UTC")),
+            ("Duration", f"{duration_hours} hours"), ("Ticket", ticket),
+            ("Justification", justification),
         ]
-
-        # Send message to user
-        try:
-            slack_client.chat_postMessage(
-                channel=recipient_slack_id,
-                blocks=message_blocks,
-                text="AWS Access Request Notification",
-            )
-        except Exception as error:
-            print(
-                f"Error posting chat message to channel/user id {recipient_slack_id}: {error}"
-            )
-
-    # send audit notifications to channel if defined
-    if slack_audit_notifications_channel and audit_message:
-        try:
-            slack_client.chat_postMessage(
-                channel=slack_audit_notifications_channel,
-                text="AWS Access Request Audit Notification",
-                blocks=[
-                    {
-                        "type": "section",
-                        "text": {
-                            "type": "mrkdwn",
-                            "text": f"*{audit_message}*",
-                        },
-                        "accessory": {
-                            "type": "button",
-                            "text": {
-                                "type": "plain_text",
-                                "text": "Open TEAM",
-                            },
-                            "url": login_url,
-                            "action_id": "button-action",
-                        },
+        WebClient(token=token).chat_postMessage(
+            channel=channel,
+            text="TEAM access request update",
+            unfurl_links=False,
+            unfurl_media=False,
+            blocks=[
+                {
+                    "type": "section",
+                    "text": {"type": "plain_text", "text": audit_message[:3000]},
+                    "accessory": {
+                        "type": "button",
+                        "text": {"type": "plain_text", "text": "Open TEAM"},
+                        "url": login_url,
+                        "action_id": "open-team",
                     },
-                    {
-                        "type": "section",
-                        "fields": [
-                            {
-                                "type": "mrkdwn",
-                                "text": f"*Account:*\n{account}",
-                            },
-                            {
-                                "type": "mrkdwn",
-                                "text": f"*Start time:*\n{formatted_date}",
-                            },
-                            {"type": "mrkdwn", "text": f"*Role:*\n{role}"},
-                            {
-                                "type": "mrkdwn",
-                                "text": f"*Duration:*\n{duration_hours} hours",
-                            },
-                            {
-                                "type": "mrkdwn",
-                                "text": f"*Justification:*\n{justification}",
-                            },
-                            {
-                                "type": "mrkdwn",
-                                "text": f"*Ticket Number:*\n{ticket}",
-                            },
-                        ],
-                    },
-                ],
-            )
-        except Exception as error:
-            print(
-                f"Error posting audit message to channel {slack_audit_notifications_channel} (ensure bot is invited to the channel): {error}"
-            )
+                },
+                {
+                    "type": "section",
+                    "fields": [
+                        {"type": "plain_text", "text": f"{label}\n{value}"[:2000]}
+                        for label, value in fields
+                    ],
+                },
+            ],
+        )
+    except Exception as error:
+        # Slack delivery failure must not interrupt account assignment or revocation.
+        print(f"Slack channel delivery failed: {type(error).__name__}")
 
 
 def lambda_handler(event: dict, context):
@@ -298,10 +191,8 @@ def lambda_handler(event: dict, context):
         case "pending":
             if approval_required:
                 # Notify approvers pending request
-                slack_recipients = approvers
-                slack_message = f"<mailto:{requester}|{requester}> requests access to AWS, please approve or reject this request in TEAM."
                 slack_audit_message = (
-                    f"<mailto:{requester}|{requester}> has requested access to AWS"
+                    f"{requester} has requested AWS access. Approve or reject the request in TEAM."
                 )
                 email_to_addresses = approvers
                 email_cc_addresses = [requester]
@@ -314,69 +205,54 @@ def lambda_handler(event: dict, context):
             ):
                 return
             # Notify requester request scheduled
-            slack_recipients = [requester]
-            slack_message = f"Your AWS access session is scheduled."
             email_to_addresses = [requester]
             email_cc_addresses = []
             subject = f"Scheduled access session for {account}"
             email_message_html = f'<html><body><p>Your AWS access session is scheduled, please open <a href="{login_url}">TEAM</a> to manage requests.</p><p><b>Account:</b> {account}<br /><b>Role:</b> {role}<br /><b>Start Time:</b> {request_start_time}<br /><b>Duration:</b> {duration_hours} hours<br /><b>Justification:</b> {justification}<br /><b>Ticket Number:</b> {ticket}<br /></p></body></html>'
         case "expired":
+            slack_audit_message = f"AWS access request by {requester} expired."
             # Notify requester request expired
-            slack_recipients = [requester]
-            slack_message = "Your AWS access request has expired."
             email_to_addresses = [requester]
             email_cc_addresses = approvers if approval_required else []
             subject = f"Expired access request for {account}"
             email_message_html = f'<html><body><p>Your AWS access request has expired, please open <a href="{login_url}">TEAM</a> to submit a new request.</p><p><b>Account:</b> {account}<br /><b>Role:</b> {role}<br /><b>Start Time:</b> {request_start_time}<br /><b>Duration:</b> {duration_hours} hours<br /><b>Justification:</b> {justification}<br /><b>Ticket Number:</b> {ticket}<br /></p></body></html>'
         case "ended":
             # Notify requester ended
-            slack_recipients = [requester]
-            slack_message = "Your AWS access session has ended."
             email_to_addresses = [requester]
             email_cc_addresses = approvers if approval_required else []
             subject = f"AWS access session ended for {account}"
             email_message_html = f'<html><body><p>Your AWS access session has ended, please open <a href="{login_url}">TEAM</a> to view session activity logs.</p><p><b>Account:</b> {account}<br /><b>Role:</b> {role}<br /><b>Start Time:</b> {request_start_time}<br /><b>Duration:</b> {duration_hours} hours<br /><b>Justification:</b> {justification}<br /><b>Ticket Number:</b> {ticket}<br /></p></body></html>'
         case "granted":
             # Notify requester access granted
-            slack_recipients = [requester]
-            slack_message = "Your AWS access session has started."
             email_to_addresses = [requester]
             email_cc_addresses = approvers if approval_required else []
             subject = f"AWS access session started for {account}"
             email_message_html = f'<html><body><p>Your AWS access session has started. Open <a href="{login_url}">TEAM</a> to manage AWS access requests.</p><p><b>Account:</b> {account}<br /><b>Role:</b> {role}<br /><b>Start Time:</b> {request_start_time}<br /><b>Duration:</b> {duration_hours} hours<br /><b>Justification:</b> {justification}<br /><b>Ticket Number:</b> {ticket}<br /></p></body></html>'
         case "approved":
             # Notify requester request approved
-            slack_recipients = approvers + [requester]
-            slack_message = f"AWS access request was approved by {event['approver']}."
             email_to_addresses = [requester]
             email_cc_addresses = approvers
             subject = f"AWS access request approved for {account}"
-            slack_audit_message = f"AWS access request by <mailto:{requester}|{requester}> was approved by {event['approver']}"
+            slack_audit_message = f"AWS access request by {requester} was approved by {event['approver']}"
             email_message_html = f'<html><body><p>Your AWS access request has been approved by {event["approver"]}. You will receive a notification when the session has started. Open <a href="{login_url}">TEAM</a> to manage AWS access requests.</p><p><b>Account:</b> {account}<br /><b>Role:</b> {role}<br /><b>Start Time:</b> {request_start_time}<br /><b>Duration:</b> {duration_hours} hours<br /><b>Justification:</b> {justification}<br /><b>Ticket Number:</b> {ticket}<br /></p></body></html>'
         case "rejected":
             # Notify requester request rejected
-            slack_recipients = approvers + [requester]
-            slack_message = "AWS access request was rejected."
-            slack_audit_message = f"AWS access request by <mailto:{requester}|{requester}> was rejected by {event['approver']}"
+            slack_audit_message = f"AWS access request by {requester} was rejected by {event['approver']}"
             email_to_addresses = [requester]
             email_cc_addresses = approvers
             subject = f"AWS access request rejected for {account}"
             email_message_html = f'<html><body><p>Your AWS access request has been rejected. Open <a href="{login_url}">TEAM</a> to manage AWS access requests.</p><p><b>Account:</b> {account}<br /><b>Role:</b> {role}<br /><b>Start Time:</b> {request_start_time}<br /><b>Duration:</b> {duration_hours} hours<br /><b>Justification:</b> {justification}<br /><b>Ticket Number:</b> {ticket}<br /></p></body></html>'
         case "cancelled":
             # Notify approvers request cancelled
-            slack_recipients = approvers
-            slack_message = f"{requester} cancelled this AWS access request."
             email_to_addresses = approvers
             email_cc_addresses = [requester]
             subject = f"AWS access request cancelled for {account}"
             slack_audit_message = (
-                f"AWS access request by <mailto:{requester}|{requester}> was cancelled"
+                f"AWS access request by {requester} was cancelled"
             )
             email_message_html = f'<html><body><p>{requester} cancelled an AWS access request. Open <a href="{login_url}">TEAM</a> to manage AWS access requests.</p><p><b>Account:</b> {account}<br /><b>Role:</b> {role}<br /><b>Start Time:</b> {request_start_time}<br /><b>Duration:</b> {duration_hours} hours<br /><b>Justification:</b> {justification}<br /><b>Ticket Number:</b> {ticket}<br /></p></body></html>'
         case "error":
             # Notify approvers and requester error
-            slack_recipients = approvers + [requester]
-            slack_message = f"Error handling AWS access for {requester}. Error details: {event.get('statusError')}"
             email_to_addresses = [ses_source_email]
             email_cc_addresses = approvers + [requester]
             subject = f"Error handling AWS access for {account}"
@@ -404,8 +280,6 @@ def lambda_handler(event: dict, context):
 
     if slack_notifications_enabled:
         send_slack_notifications(
-            recipients=slack_recipients,
-            message=slack_message,
             audit_message=slack_audit_message,
             login_url=login_url,
             role=role,

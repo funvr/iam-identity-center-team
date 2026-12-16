@@ -44,6 +44,7 @@ function Settings(props) {
   const [slackNotificationsEnabled, setSlackNotificationsEnabled] =
     useState(null);
   const [slackToken, setSlackToken] = useState("");
+  const [channelError, setChannelError] = useState("");
   const [slackTokenError, setSlackTokenError] = useState("");
   const [slackAuditNotificationsChannel, setSlackAuditNotificationsChannel] = useState(null);
   const [sesSourceEmail, setSesSourceEmail] = useState(null);
@@ -81,16 +82,7 @@ function Settings(props) {
     },
     oauth_config: {
       scopes: {
-        bot: [
-          "channels:read",
-          "chat:write",
-          "groups:read",
-          "im:write",
-          "usergroups:read",
-          "users:read",
-          "users.profile:read",
-          "users:read.email",
-        ],
+        bot: ["chat:write"],
       },
     },
     settings: {
@@ -152,6 +144,10 @@ function Settings(props) {
       error = true;
     }
     if (slackNotificationsEnabled) {
+      if (!/^[CG][A-Z0-9]{8,}$/.test(slackAuditNotificationsChannel || "")) {
+        setChannelError("Enter a Slack channel ID beginning with C or G");
+        error = true;
+      }
       if (!slackToken.startsWith("xoxb")) {
         setSlackTokenError(`Enter a valid Slack bot token`);
         error = true;
@@ -487,7 +483,7 @@ function Settings(props) {
                 </>
               </div>
               {slackNotificationsEnabled === true && <div>
-                <Box variant="awsui-key-label">Slack Audit Channel</Box>
+                <Box variant="awsui-key-label">Slack channel ID</Box>
                 <>
                   {" "}
                   {slackAuditNotificationsChannel !== null ? (
@@ -742,7 +738,7 @@ function Settings(props) {
               <FormField
                 label="Slack notifications"
                 stretch
-                description="Send notifications directly to users in Slack via a Slack bot app."
+                description="Post requests and decisions to one Slack channel. No direct messages are sent."
               >
                 <Toggle
                   onChange={({ detail }) => {
@@ -784,17 +780,19 @@ function Settings(props) {
                     </Input>
                   </FormField>
                   <FormField
-                    label="Slack Audit Channel"
+                    label="Slack channel ID"
+                    errorText={channelError}
                     stretch
-                    description="(Optional) Channel to post notifications about all requests and approvals"
+                    description="Invite the TEAM bot to the channel and enter its ID, beginning with C or G."
                   >
                     <Input value={slackAuditNotificationsChannel}
                       onChange={(event) => {
-                        setSlackAuditNotificationsChannel(event.detail.value);
+                        setChannelError("");
+                        setSlackAuditNotificationsChannel(event.detail.value.trim());
                       }}
                       type="text"
                     >
-                      #channel-name
+                      Channel ID
                     </Input>
                   </FormField>
                 </div>
